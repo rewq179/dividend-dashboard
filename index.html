@@ -4273,7 +4273,11 @@ async function pullRemote(nonce){
     }
     const inGen = d.generated || "", myGen = state.generated || "";
     if(inGen && myGen && inGen <= myGen && !localStorage.getItem(EDIT_KEY)){
-      progress("이미 최신 · " + stamp(myGen));
+      // 판본은 갈아타지 않더라도 처리 결과는 받아야 큐가 같은 op 를 다음 갱신에 또 보내지 않는다
+      const skipped = ackEdits(d);
+      renderQueueNote();
+      if(skipped.length) progress("저장소가 받지 않은 편집 " + skipped.join(", "), true);
+      else progress("이미 최신 · " + stamp(myGen));
       return;
     }
     const ok = adopt(d, "원격");
@@ -4298,7 +4302,7 @@ function autoPull(){
 
 /* 갱신 요청 — 러너가 update.py 를 돌리고 Data/ 를 커밋한 뒤 그것을 받아 온다.
    폰에서 PC 를 켜지 않고 새 값을 얻는 유일한 경로다. 토큰에 actions:write 가 필요하다.
-   dispatch 응답은 실행 id 를 주지 않으므로, 요청 직전 시각보다 뒤에 생긴 실행을 찾는다 */
+   dispatch 응답은 실행 id 를 주지 않으므로, run-name 에 실은 nonce 로 이번 실행을 찾는다 */
 const WF_FILE = "update.yml";
 // workflow_dispatch 페이로드 한도 65,535자에서 nonce·키 이름 몫을 뺀다
 const EDITS_MAX = 64000;
@@ -4314,7 +4318,6 @@ async function syncRemote(){
   let sent = null;
   try{
     const t0 = Date.now();
-    const since = t0 - 60000;   // 러너 시계와 어긋나도 이번 실행을 놓치지 않게 여유를 둔다
     progress("갱신 요청…", false, true);
     const nonce = "app-" + t0.toString(36) + "-" + Math.random().toString(36).slice(2, 6);
     const inputs = { nonce };
@@ -4345,9 +4348,8 @@ async function syncRemote(){
       const r = await ghFetch(cfg, `actions/workflows/${WF_FILE}/runs?per_page=5`);
       if(!r.ok) throw new Error("실행 조회 실패 — HTTP " + r.status);
       const runs = (await r.json()).workflow_runs || [];
-      // run-name 이 nonce 라 cron·다른 기기 실행과 가려진다. 못 찾으면 시각으로 짐작한다
-      run = runs.find(x => x.display_title === nonce)
-        || runs.find(x => new Date(x.created_at).getTime() >= since) || null;
+      // 시각으로 짐작하면 막 끝난 cron·다른 기기 실행을 내 것으로 알고 커밋 전 판본을 받는다
+      run = runs.find(x => x.display_title === nonce) || null;
       if(run && run.status === "completed") break;
       progress(run ? "갱신 중… " + Math.round((Date.now() - t0) / 1000) + "초" : "러너 대기…", false, true);
     }
