@@ -142,9 +142,10 @@ h2{font-size:15px; margin:0 0 12px; color:var(--tx); font-weight:650; letter-spa
 #queueCount[hidden]{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 /* 진행·실패를 여기서 알린다 — 설정 화면의 문구는 다른 탭에 있으면 보이지 않는다 */
-#syncNote{flex:1 0 100%; font-size:11px; color:var(--head-tx3); padding-bottom:6px}
-#syncNote.err{color:var(--head-up)}
-#syncNote[hidden]{display:none}
+#syncNote, #srcWarn{flex:1 0 100%; font-size:11px; color:var(--head-tx3); padding-bottom:6px}
+#syncNote.err, #srcWarn{color:var(--head-up)}
+#srcWarn{cursor:pointer}
+#syncNote[hidden], #srcWarn[hidden]{display:none}
 #accTabs button{flex:1 1 0; min-width:0; padding:8px 4px 10px; justify-content:center; display:flex; align-items:center; gap:4px;
   border-radius:0; color:var(--head-tx3)}
 #accTabs button.on{background:none; color:var(--head-tx); font-weight:700; box-shadow:inset 0 -2px 0 var(--head-tx)}
@@ -870,6 +871,8 @@ details.donut-fold > .donuts{margin:12px 0 0}
     <button class="btn" id="syncBtn" title="지금 갱신" aria-label="지금 갱신">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4V1L8 5l4 4V6a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8"/></svg><span id="queueCount" hidden></span></button>
     <span id="syncNote" hidden></span>
+    <!-- syncNote 는 진행 문구라 성공하면 걷힌다. 수집 실패는 고쳐질 때까지 남아야 해서 따로 둔다 -->
+    <span id="srcWarn" role="button" hidden></span>
   </div>
 
   <!-- 아이콘은 파일 안에 직접 그린다 — 아이콘 폰트나 외부 이미지를 쓰면 단일 파일 구조가 깨진다.
@@ -1560,7 +1563,8 @@ let state = {
   purchases: [],
   holidays: [],
   brokers: {},
-  cashActual: null
+  cashActual: null,
+  sources: null
 };
 
 // 연금저축 세액공제 한도 600만원, 연금저축+IRP 합산 900만원 (2023년 이후)
@@ -1608,6 +1612,8 @@ function apply(d){
   state.indices = (d.indices && Array.isArray(d.indices.list)) ? d.indices : null;
   state.quoteAt = d.quoteAt || "";      // 전일 대비가 언제 기준인지 밝히는 시세 조회 시각
   state.cashActual = (d.cashActual && typeof d.cashActual === "object") ? d.cashActual : null;
+  // 수집 출처별 성공·실패. 없으면(구 데이터) '알 수 없음'이라 경고를 띄우지 않는다
+  state.sources = (d.sources && typeof d.sources === "object") ? d.sources : null;
   _holidaySet = null;
   _recIndex = null;
 }
@@ -1779,7 +1785,7 @@ function save(touched){
     tradeView: state.tradeView, monthView: state.monthView, panelAcc: state.panelAcc, generated: state.generated || "",
     holdings: state.holdings, records: state.records,
     contributions: state.contributions, trades: state.trades, purchases: state.purchases,
-    holidays: state.holidays, brokers: state.brokers, cashActual: state.cashActual,
+    holidays: state.holidays, brokers: state.brokers, cashActual: state.cashActual, sources: state.sources,
     indices: state.indices, quoteAt: state.quoteAt
   }));
 }
@@ -3542,6 +3548,39 @@ function renderGenNote(){
   el.className = "gen-note" + (days !== null && days > STALE_DAYS ? " stale" : "");
 }
 
+/* 수집 출처 상태 — update.py 가 실행 주체(PC·러너)별로 남긴다. 한쪽 성공이 다른 쪽 실패를 덮지 않게
+   나뉘어 있고, okAt 은 '마지막으로 기록된 성공일'이다(날짜만 바뀐 커밋을 피하려고 저장될 때만 갱신) */
+const WRITER_LABEL = { pc: "PC", runner: "러너" };
+function sourceEntries(){
+  const out = [];
+  for(const [w, g] of Object.entries(state.sources || {})){
+    if(!g || typeof g !== "object") continue;
+    if(g.div) out.push({ w, key: "div", e: g.div });
+    for(const [tag, e] of Object.entries(g.notice || {})) out.push({ w, key: tag, e });
+  }
+  return out;
+}
+const mdOf = s => s ? s.slice(5) : "기록 없음";
+
+/* 실패는 더보기 탭 안에만 두면 홈에서 보이지 않는다(2026-11-24~ 러너 403 이 3주간 묻혔다).
+   같은 출처가 다른 주체에서 성공했으면 함께 적어 데이터가 실제로 낡았는지 바로 가늠하게 한다 */
+function renderSrcWarn(){
+  const el = document.getElementById("srcWarn");
+  const all = sourceEntries();
+  const bad = all.filter(x => !x.e.ok);
+  el.hidden = bad.length === 0;
+  if(!bad.length) return;
+  el.textContent = "⚠ " + bad.map(x => {
+    const alt = all.find(y => y.key === x.key && y.w !== x.w && y.e.ok);
+    return `${WRITER_LABEL[x.w] || x.w} ${x.e.label || x.key} 실패` +
+      (alt ? ` · ${WRITER_LABEL[alt.w] || alt.w} ${mdOf(alt.e.okAt)} 성공` : "");
+  }).join(" / ");
+}
+document.getElementById("srcWarn").onclick = () => {
+  setTab("more");
+  document.getElementById("statusFold").open = true;
+};
+
 /* 예수금은 계좌마다 실측(증권사 조회)과 역산(납입+배당+매도−매수)이 섞인다.
    어느 쪽인지 화면에 드러나지 않으면 총합의 의미가 계좌마다 달라진 것을 알 수 없다 */
 function renderDataStatus(){
@@ -3562,12 +3601,19 @@ function renderDataStatus(){
     .map(a => [`<i class="dot ${a}"></i>${ACCOUNTS[a]} 예수금`,
       measured.has(a) ? `<span class="recv">실측</span>` : `역산`]);
 
-  if(bs.some(([, b]) => !b.ok)) document.getElementById("statusFold").open = true;
-  el.innerHTML = bs.length === 0 && cashRows.length === 0
+  const srcs = sourceEntries();
+  const srcRows = srcs.map(({ w, e }) => [
+    `${esc(e.label || "?")} <span class="mkt">${WRITER_LABEL[w] || esc(w)}</span>`,
+    e.ok ? `<span class="recv">정상 ${mdOf(e.okAt)}</span>`
+         : `<span class="tag w">⚠ 실패${e.total ? ` ${e.fail}/${e.total}` : ""}${e.kind ? " · " + esc(e.kind) : ""}</span>` +
+           ` 마지막 성공 ${mdOf(e.okAt)}`]);
+
+  if(bs.some(([, b]) => !b.ok) || srcs.some(x => !x.e.ok)) document.getElementById("statusFold").open = true;
+  el.innerHTML = bs.length === 0 && cashRows.length === 0 && srcRows.length === 0
     ? ""
     : `<div class="kpi">
         <div class="label">데이터 출처</div>
-        ${subRows([...brokerRows, ...cashRows])}
+        ${subRows([...brokerRows, ...srcRows, ...cashRows])}
         ${bs.length === 0 ? `<div class="note"><p>증권사 연동 기록이 없습니다.</p>` +
           `<p>앱키(<code>secrets.json</code>)가 있는 PC에서 <code>update.bat</code>을 돌리면 잔고·예수금이 실측으로 채워집니다.</p></div>` : ""}
       </div>`;
@@ -3581,7 +3627,7 @@ function renderAll(){
   document.getElementById("shortName").checked = state.shortName;
   document.getElementById("blind").checked = state.blind;
   document.getElementById("usdMode").checked = state.usdMode;
-  renderGenNote(); renderDataStatus(); renderQueueNote();
+  renderGenNote(); renderDataStatus(); renderSrcWarn(); renderQueueNote();
   // 데이터가 아예 없을 때만 안내를 띄운다 — 계좌 필터로 0건이 된 상태와 구분해야 하므로 state 를 직접 본다
   document.getElementById("firstRun").hidden =
     state.holdings.length > 0 || state.records.length > 0 || state.purchases.length > 0;
@@ -3646,6 +3692,7 @@ function openModal(id){
   document.getElementById("f_memo").value = h ? (h.memo || "") : "";
   setMonths(h ? h.exMonths : PRESETS["quarter-mar"]);
   syncCurrencyHints();
+  formSnap = readHoldingForm();
 
   document.getElementById("mask").classList.add("on");
   document.getElementById("f_name").focus();
@@ -3655,15 +3702,18 @@ function closeModal(){
   editId = null;
 }
 
-document.getElementById("form").onsubmit = e => {
-  e.preventDefault();
-  const months = getMonths();
-  if(months.length === 0){ alert("배당락 월을 1개 이상 선택하세요."); return; }
+/* 열 때와 저장할 때 같은 정규화를 거쳐야 빈칸→0·평단 대체 같은 변환이 '바뀐 값'으로 잡히지 않는다.
+   자동 세율 종목은 세율 칸이 양쪽 다 빈칸이라 변경이 아니게 되어 taxRate 가 지켜진다 */
+let formSnap = null;
+// update.py 가 종목코드 기준으로 채우는 값. 다른 종목이 되면 옛 종목의 공시값이 새 종목의 확정값으로 읽힌다
+const UPDATER_KEYS = ["divNext", "divNextEx", "divNextPay", "divLast", "divLastEx", "divLastPay",
+  "payLag", "prevClose", "divTaxBase", "riseCode"];
+
+function readHoldingForm(){
   const num = id => { const v = parseFloat(document.getElementById(id).value); return isNaN(v) ? 0 : v; };
   const taxInput = document.getElementById("f_tax").value.trim();
   const taxVal = taxInput === "" ? null : Math.min(100, Math.max(0, parseFloat(taxInput)));
   const data = {
-    id: editId || ("h" + Date.now() + Math.floor(Math.random()*1000)),
     account: modalAcc.f,
     market: document.getElementById("f_market").value,
     name: document.getElementById("f_name").value.trim(),
@@ -3674,7 +3724,7 @@ document.getElementById("form").onsubmit = e => {
     avgPrice: num("f_avg"),
     price: num("f_price"),
     buyFee: num("f_fee"),
-    exMonths: months,
+    exMonths: getMonths(),
     exDay: Math.min(31, Math.max(1, num("f_exDay") || 1)),
     payOffset: Math.max(0, num("f_offset")),
     payDay: Math.min(31, Math.max(1, num("f_payDay") || 1)),
@@ -3682,17 +3732,36 @@ document.getElementById("form").onsubmit = e => {
     memo: document.getElementById("f_memo").value.trim()
   };
   if(!data.price) data.price = data.avgPrice;
+  return data;
+}
+
+document.getElementById("form").onsubmit = e => {
+  e.preventDefault();
+  if(getMonths().length === 0){ alert("배당락 월을 1개 이상 선택하세요."); return; }
+  const data = readHoldingForm();
 
   const before = editId ? state.holdings.find(x => x.id === editId) : null;
-  if(editId){
-    const i = state.holdings.findIndex(x => x.id === editId);
-    state.holdings[i] = data;
-  }else{
-    state.holdings.push(data);
+  if(!before){
+    state.holdings.push(Object.assign({ id: "h" + Date.now() + Math.floor(Math.random()*1000) }, data));
+    save(true); closeModal(); renderAll();
+    return;
   }
-  // 수량·평단만 보낸다. 다른 필드는 전송 대상이 아니라 편집 표식으로 덮어쓰기를 묻게 둔다
-  if(before && (before.shares !== data.shares || before.avgPrice !== data.avgPrice)) commitEdits([holdOp(data.id)]);
-  save(true); closeModal(); renderAll();
+  /* 폼에 없는 필드(공시값·지급 간격 등)는 update.py 가 채운다. 객체를 갈아끼우면 저장 한 번에
+     사라지므로 바뀐 값만 얹는다. 아무것도 안 바꿨으면 편집 표식도 켜지 않는다 — 켜면 자동 불러오기가 막힌다 */
+  const changed = Object.keys(data).filter(k => JSON.stringify(data[k]) !== JSON.stringify(formSnap[k]));
+  if(changed.length === 0){ closeModal(); return; }
+  const next = Object.assign({}, before);
+  for(const k of changed) next[k] = data[k];
+  const moved = changed.includes("ticker") || changed.includes("market");
+  if(moved) UPDATER_KEYS.forEach(k => delete next[k]);
+  state.holdings[state.holdings.findIndex(x => x.id === editId)] = next;
+
+  const isQty = k => k === "shares" || k === "avgPrice";
+  /* 수량·평단만 보낸다. 다른 필드는 전송 대상이 아니라 편집 표식으로 덮어쓰기를 묻게 둔다.
+     수량 op 는 id 로만 대상을 찾으므로, 종목코드를 로컬에서만 바꾼 채 보내면 저장소의 옛 종목에 들어간다 */
+  if(changed.some(isQty) && !moved) commitEdits([holdOp(editId)]);
+  if(changed.some(k => !isQty(k))) save(true);
+  closeModal(); renderAll();
 };
 
 document.getElementById("delBtn").onclick = () => {
